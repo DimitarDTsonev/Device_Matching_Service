@@ -1,0 +1,16 @@
+# Aerospike Community Edition for local development.
+services:
+  aerospike:
+    image: aerospike/aerospike-server:8.1.1.0
+    container_name: aerospike
+    ports:
+      - "3000:3000"   # client/service port
+      - "3001:3001"   # fabric (intra-cluster)
+      - "3002:3002"   # heartbeat
+    environment:
+      AEROSPIKE_TELEMETRY: "FALSE"
+    volumes:
+      - aerospike-data:/opt/aerospike/data
+
+volumes:
+  aerospike-data:

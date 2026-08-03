@@ -1,0 +1,412 @@
+### Device Matching Service API showcase
+###
+### How to use in IntelliJ IDEA:
+### 1. Start Aerospike and DeviceMatchingApplication.
+### 2. Open this file.
+### 3. Click the green ▶ icon beside one request.
+### 4. Run the numbered requests from top to bottom for a complete demonstration.
+###
+### Response handlers validate behavior and save returned IDs as global variables.
+### If an ID variable is unresolved, run its earlier creation request first.
+
+@host = http://localhost:8080
+
+### ============================================================================
+### CORE MATCHING FLOW
+### ============================================================================
+
+### 1. Match or create Chrome on Windows
+# @name matchWindowsChrome
+# First run on an empty database -> 201 Created and hitCount = 1.
+# Later runs -> 200 OK and a higher hitCount.
+POST {{host}}/api/v1/devices/match
+Content-Type: application/json
+
+{
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
+
+> {%
+    client.test("New or existing device is returned", function () {
+        client.assert(
+            response.status === 201 || response.status === 200,
+            "Expected HTTP 201 or 200"
+        );
+    });
+    client.test("Windows and complete Chrome versions are parsed", function () {
+        client.assert(response.body.deviceId, "deviceId is missing");
+        client.assert(response.body.hitCount >= 1, "hitCount must be positive");
+        client.assert(response.body.osName === "Windows NT", "Unexpected OS name");
+        client.assert(response.body.osVersion === "10.0", "Unexpected OS version");
+        client.assert(response.body.browserName === "Chrome", "Unexpected browser name");
+        client.assert(
+            response.body.browserVersion === "120.0.0.0",
+            "Unexpected browser version"
+        );
+    });
+
+    client.global.set("windowsDeviceId", response.body.deviceId);
+    client.global.set("windowsPreviousHitCount", response.body.hitCount);
+    client.log("Saved windowsDeviceId = " + response.body.deviceId);
+    client.log("Current Windows/Chrome hitCount = " + response.body.hitCount);
+%}
+
+### 2. Match the exact same Windows/Chrome device again
+# @name rematchWindowsChrome
+# Proves deterministic matching and the atomic hit-count increment.
+POST {{host}}/api/v1/devices/match
+Content-Type: application/json
+
+{
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
+
+> {%
+    const previousCount = Number(client.global.get("windowsPreviousHitCount"));
+    const expectedId = client.global.get("windowsDeviceId");
+
+    client.test("Existing device returns 200", function () {
+        client.assert(response.status === 200, "Expected HTTP 200");
+    });
+    client.test("Same profile is matched", function () {
+        client.assert(response.body.deviceId === expectedId, "Device ID changed");
+    });
+    client.test("Hit count increments by one", function () {
+        client.assert(
+            response.body.hitCount === previousCount + 1,
+            "Expected hitCount " + (previousCount + 1) + " but got " + response.body.hitCount
+        );
+    });
+
+    client.global.set("windowsPreviousHitCount", response.body.hitCount);
+    client.log("Incremented Windows/Chrome hitCount = " + response.body.hitCount);
+%}
+
+### 3. Demonstrate body-over-header precedence
+# @name bodyTakesPrecedence
+# The header says Linux/Firefox, but the body contains Windows/Chrome.
+# The controller should use the body and match the Windows device again.
+POST {{host}}/api/v1/devices/match
+Content-Type: application/json
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0
+
+{
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
+
+> {%
+    client.test("JSON body takes precedence", function () {
+        client.assert(response.status === 200, "Expected existing-device HTTP 200");
+        client.assert(
+            response.body.deviceId === client.global.get("windowsDeviceId"),
+            "Header was used instead of the body"
+        );
+        client.assert(response.body.browserName === "Chrome", "Expected Chrome from body");
+    });
+    client.global.set("windowsPreviousHitCount", response.body.hitCount);
+%}
+
+### ============================================================================
+### DIFFERENT DEVICES AND USER-AGENT SOURCES
+### ============================================================================
+
+### 4. Match or create Microsoft Edge on Windows
+# @name matchWindowsEdge
+# Same OS as request 1, different browser -> a different deterministic device ID.
+POST {{host}}/api/v1/devices/match
+Content-Type: application/json
+
+{
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36 Edg/121.0.0.0"
+}
+
+> {%
+    client.test("Edge device is returned", function () {
+        client.assert(response.status === 201 || response.status === 200, "Expected 201 or 200");
+        client.assert(response.body.deviceId, "deviceId is missing");
+        client.assert(
+            response.body.deviceId !== client.global.get("windowsDeviceId"),
+            "Different browser should produce a different device ID"
+        );
+    });
+    client.global.set("edgeDeviceId", response.body.deviceId);
+    client.log("Saved edgeDeviceId = " + response.body.deviceId);
+%}
+
+### 5. Match or create Safari on macOS
+# @name matchMacSafari
+POST {{host}}/api/v1/devices/match
+Content-Type: application/json
+
+{
+  "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_2_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15"
+}
+
+> {%
+    client.test("macOS Safari device is returned", function () {
+        client.assert(response.status === 201 || response.status === 200, "Expected 201 or 200");
+        client.assert(response.body.deviceId, "deviceId is missing");
+        client.assert(response.body.browserName.toLowerCase().includes("safari"), "Expected Safari");
+        client.assert(response.body.browserVersion === "17.2", "Expected Safari 17.2");
+        client.assert(!response.body.osVersion.includes("_"), "OS version must use dots");
+    });
+    client.global.set("macDeviceId", response.body.deviceId);
+    client.global.set("macOsName", response.body.osName);
+    client.log("Saved macDeviceId = " + response.body.deviceId);
+    client.log("Parser stored macOS name as = " + response.body.osName);
+%}
+
+### 6. Match Firefox on Linux using only the standard User-Agent header
+# @name matchLinuxFirefoxHeader
+POST {{host}}/api/v1/devices/match
+User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0
+
+> {%
+    client.test("Header-only matching works", function () {
+        client.assert(response.status === 201 || response.status === 200, "Expected 201 or 200");
+        client.assert(response.body.deviceId, "deviceId is missing");
+        client.assert(response.body.osName.toLowerCase().includes("linux"), "Expected Linux");
+        client.assert(response.body.browserName === "Firefox", "Expected Firefox");
+        client.assert(response.body.browserVersion === "121.0", "Expected Firefox 121.0");
+    });
+    client.global.set("linuxDeviceId", response.body.deviceId);
+    client.global.set("linuxOsName", response.body.osName);
+    client.log("Saved linuxDeviceId = " + response.body.deviceId);
+%}
+
+### 7. Match or create Chrome on Android
+# @name matchAndroidChrome
+POST {{host}}/api/v1/devices/match
+Content-Type: application/json
+
+{
+  "userAgent": "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro Build/UQ1A.240205.004) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.6167.101 Mobile Safari/537.36"
+}
+
+> {%
+    client.test("Android Chrome device is returned", function () {
+        client.assert(response.status === 201 || response.status === 200, "Expected 201 or 200");
+        client.assert(response.body.deviceId, "deviceId is missing");
+        client.assert(response.body.osName.toLowerCase().includes("android"), "Expected Android");
+        client.assert(response.body.osVersion === "14", "Expected Android 14");
+        client.assert(response.body.browserVersion === "121.0.6167.101", "Unexpected Chrome version");
+    });
+    client.global.set("androidDeviceId", response.body.deviceId);
+    client.log("Saved androidDeviceId = " + response.body.deviceId);
+%}
+
+### 8. Match or create Safari on iPhone
+# @name matchIphoneSafari
+POST {{host}}/api/v1/devices/match
+Content-Type: application/json
+
+{
+  "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1"
+}
+
+> {%
+    client.test("iPhone Safari device is returned", function () {
+        client.assert(response.status === 201 || response.status === 200, "Expected 201 or 200");
+        client.assert(response.body.deviceId, "deviceId is missing");
+        client.assert(response.body.osVersion === "17.2", "Expected dotted iOS version");
+        client.assert(response.body.browserName.toLowerCase().includes("safari"), "Expected Safari");
+    });
+    client.global.set("iosDeviceId", response.body.deviceId);
+    client.log("Saved iosDeviceId = " + response.body.deviceId);
+%}
+
+### ============================================================================
+### RETRIEVAL AND QUERY OPERATIONS
+### ============================================================================
+
+### 9. Get the Windows/Chrome device by ID
+# @name getWindowsChromeById
+GET {{host}}/api/v1/devices/{{windowsDeviceId}}
+
+> {%
+    client.test("Device can be retrieved by ID", function () {
+        client.assert(response.status === 200, "Expected HTTP 200");
+        client.assert(
+            response.body.deviceId === client.global.get("windowsDeviceId"),
+            "Returned the wrong device"
+        );
+    });
+%}
+
+### 10. List every device stored with OS name Windows NT
+# @name listWindowsDevices
+# The result should contain at least Chrome and Edge after requests 1 and 4.
+GET {{host}}/api/v1/devices?osName=Windows%20NT
+
+> {%
+    client.test("OS query returns an array", function () {
+        client.assert(response.status === 200, "Expected HTTP 200");
+        client.assert(Array.isArray(response.body), "Expected a JSON array");
+    });
+    client.test("Windows Chrome is in the result", function () {
+        const expectedId = client.global.get("windowsDeviceId");
+        client.assert(
+            response.body.some(device => device.deviceId === expectedId),
+            "Windows Chrome device is missing"
+        );
+    });
+%}
+
+### 11. Query an OS name with no matching profiles
+# @name listUnknownOs
+GET {{host}}/api/v1/devices?osName=Plan%209
+
+> {%
+    client.test("No matches return an empty array", function () {
+        client.assert(response.status === 200, "Expected HTTP 200");
+        client.assert(Array.isArray(response.body), "Expected a JSON array");
+        client.assert(response.body.length === 0, "Expected an empty result");
+    });
+%}
+
+### 12. Get a device that does not exist
+# @name getMissingDevice
+GET {{host}}/api/v1/devices/does-not-exist
+
+> {%
+    client.test("Missing device returns 404", function () {
+        client.assert(response.status === 404, "Expected HTTP 404");
+        client.assert(response.body.status === 404, "Expected structured error body");
+        client.assert(response.body.error === "Not Found", "Unexpected error type");
+    });
+%}
+
+### ============================================================================
+### DELETION OPERATIONS
+### ============================================================================
+
+### 13. Batch-delete Edge and macOS devices
+# @name batchDeleteDevices
+# Demonstrates deduplication: edgeDeviceId appears twice.
+# Demonstrates partial results: does-not-exist is included but cannot be deleted.
+DELETE {{host}}/api/v1/devices?ids={{edgeDeviceId}},{{macDeviceId}},{{edgeDeviceId}},does-not-exist
+
+> {%
+    client.test("Batch delete returns a summary", function () {
+        client.assert(response.status === 200, "Expected HTTP 200");
+        client.assert(response.body.requested === 3, "Expected 3 unique IDs");
+        client.assert(response.body.deleted === 2, "Expected 2 existing devices to be deleted");
+    });
+%}
+
+### 14. Confirm the deleted Edge device is gone
+# @name getDeletedEdge
+GET {{host}}/api/v1/devices/{{edgeDeviceId}}
+
+> {%
+    client.test("Deleted device returns 404", function () {
+        client.assert(response.status === 404, "Expected HTTP 404");
+    });
+%}
+
+### 15. Delete the Android device by ID
+# @name deleteAndroid
+DELETE {{host}}/api/v1/devices/{{androidDeviceId}}
+
+> {%
+    client.test("Single delete returns no content", function () {
+        client.assert(response.status === 204, "Expected HTTP 204");
+    });
+%}
+
+### 16. Delete the same Android device again
+# @name deleteAndroidAgain
+# Proves that single-device deletion is idempotent.
+DELETE {{host}}/api/v1/devices/{{androidDeviceId}}
+
+> {%
+    client.test("Repeated delete is still successful", function () {
+        client.assert(response.status === 204, "Expected HTTP 204");
+    });
+%}
+
+### ============================================================================
+### VALIDATION AND ERROR HANDLING
+### ============================================================================
+
+### 17. Invalid JSON body
+# @name invalidJson
+POST {{host}}/api/v1/devices/match
+Content-Type: application/json
+
+{
+  "userAgent": "Mozilla/5.0"
+  "missingComma": true
+}
+
+> {%
+    client.test("Malformed JSON returns 400", function () {
+        client.assert(response.status === 400, "Expected HTTP 400");
+        client.assert(response.body.status === 400, "Expected structured error body");
+        client.assert(
+            response.body.message === "The request body contains invalid JSON.",
+            "Unexpected validation message"
+        );
+    });
+%}
+
+### 18. Blank OS-name parameter
+# @name blankOsName
+GET {{host}}/api/v1/devices?osName=%20%20%20
+
+> {%
+    client.test("Blank OS name returns 400", function () {
+        client.assert(response.status === 400, "Expected HTTP 400");
+        client.assert(response.body.status === 400, "Expected structured error body");
+    });
+%}
+
+### 19. Missing required osName query parameter
+# @name missingOsName
+GET {{host}}/api/v1/devices
+
+> {%
+    client.test("Missing OS parameter returns 400", function () {
+        client.assert(response.status === 400, "Expected HTTP 400");
+        client.assert(response.body.status === 400, "Expected structured error body");
+    });
+%}
+
+### 20. Missing required ids query parameter
+# @name missingIds
+DELETE {{host}}/api/v1/devices
+
+> {%
+    client.test("Missing IDs parameter returns 400", function () {
+        client.assert(response.status === 400, "Expected HTTP 400");
+        client.assert(response.body.status === 400, "Expected structured error body");
+    });
+%}
+
+### 21. Blank IDs after normalization
+# @name blankIds
+DELETE {{host}}/api/v1/devices?ids=%20,%20,%20
+
+> {%
+    client.test("Blank IDs return 400", function () {
+        client.assert(response.status === 400, "Expected HTTP 400");
+        client.assert(response.body.status === 400, "Expected structured error body");
+    });
+%}
+
+### ============================================================================
+### OPTIONAL CLEANUP
+### ============================================================================
+
+### 22. Delete the remaining demonstration devices
+# @name cleanupRemainingDevices
+# Safe to run repeatedly. The deleted number may be lower when some records are already gone.
+DELETE {{host}}/api/v1/devices?ids={{windowsDeviceId}},{{linuxDeviceId}},{{iosDeviceId}}
+
+> {%
+    client.test("Cleanup request succeeds", function () {
+        client.assert(response.status === 200, "Expected HTTP 200");
+        client.assert(response.body.requested === 3, "Expected 3 unique cleanup IDs");
+    });
+    client.log("Cleanup deleted " + response.body.deleted + " records");
+%}
